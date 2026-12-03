@@ -1,45 +1,79 @@
-# Guia do Mercado
+<p align="center"><img src="docs/assets/banner.png" alt="guia-do-mercado — Shared grocery list Telegram bot with regional price intelligence across Brazil." width="100%"></p>
 
-Bot de Telegram para montar a lista de compras, estimar o valor por faixa de preço (econômico / típico / premium), compartilhar a lista e marcar os itens no mercado com o total atualizado em tempo real.
+<p align="center">
+  <img src="https://img.shields.io/badge/Collector-Python%203.12%2B-123F8F?style=flat-square&labelColor=1B2632" alt="Python 3.12+"/>
+  <img src="https://img.shields.io/badge/Bot-TypeScript%20%2B%20grammY-2563EB?style=flat-square&labelColor=1B2632" alt="TypeScript + grammY"/>
+  <img src="https://img.shields.io/badge/Database-PostgreSQL%20%2B%20Supabase-009688?style=flat-square&labelColor=1B2632" alt="PostgreSQL + Supabase"/>
+  <img src="https://img.shields.io/badge/Coverage-508%20IBGE%20Regions%20%7C%2020%20Chains-059669?style=flat-square&labelColor=1B2632" alt="508 IBGE Regions"/>
+  <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square&labelColor=1B2632" alt="MIT License"/>
+</p>
 
-Escopo nacional, ancorado na geografia do IBGE. Maringá-PR é o ambiente de validação, não um caso especial no código.
+<p align="center">Leia em <a href="README.pt-BR.md">Português</a></p>
 
-## Documentação
+Shared grocery-list Telegram bot that estimates shopping totals across three price tiers (*economical / typical / premium*), lets groups share and check off items in-store with a live running total, and anchors regional prices nationwide using official **IBGE geography** (508+ regions, 20 retail chains).
 
-- [`docs/plano.md`](docs/plano.md): plano aprovado (escopo, etapas, riscos, verificação)
-- [`docs/requisitos.md`](docs/requisitos.md): requisitos funcionais e não funcionais
-- [`docs/arquitetura.md`](docs/arquitetura.md): arquitetura, stack e modelo de dados
-- [`docs/decisoes.md`](docs/decisoes.md): decisões e pendências
-- [`docs/validacao-maringa.md`](docs/validacao-maringa.md): protocolo de validação com o tester de Maringá
-- [`docs/criar-bot-telegram.md`](docs/criar-bot-telegram.md): criar o bot no @BotFather e rodar o piloto
+Live interactive landing & demo: [guilhermerissondev.github.io/guia-do-mercado](https://guilhermerissondev.github.io/guia-do-mercado/)
 
-## Estrutura
+<p align="center"><img src="docs/assets/hld-light.png" alt="High-level architecture" width="100%"></p>
 
-```
-supabase/migrations/   esquema versionado
-supabase/seed/         dados iniciais (geografia do IBGE gerada por tools/gen_geo_seed.py)
-supabase/tests/        testes SQL
-bot/                   bot do Telegram (TypeScript, grammY)
-collector/             catálogo, casamento e coleta de preços (Python)
-deploy/                cron da coleta semanal e serviço do bot para a VPS
-apps/landing/          landing page (GitHub Pages), a partir da M7
-tools/                 scripts de apoio
-```
+## Run locally
 
-## Testes
-
-Requer Docker.
+Requires **Docker**, **Python 3.12+**, and **Node.js 22+**.
 
 ```bash
-tools/test-db.sh                       # Postgres descartável: migrações, seeds e testes SQL
-tools/dev-db.sh                        # Postgres de desenvolvimento persistente (porta 54329), com os preços reais
-tools/test-integracao.sh               # coletor e bot contra um Postgres descartável (nunca o de desenvolvimento)
+# 1. Run SQL migrations, IBGE seeds, and SQL tests on an ephemeral Postgres container
+tools/test-db.sh
+
+# 2. Run collector (pytest) and bot (vitest) integration suites against an isolated Postgres
+tools/test-integracao.sh
+
+# 3. Optional: start persistent local dev database (port 54329) & run collector / bot
+tools/dev-db.sh
+cd collector && pip install -e ".[dev]" && pytest -q
+cd ../bot && npm ci && npm run typecheck && npm test
 ```
 
-Para criar e rodar o bot: [`docs/criar-bot-telegram.md`](docs/criar-bot-telegram.md).
+Or paste this into your AI coding agent:
 
-Para regerar a geografia a partir do IBGE: `python3 -I tools/gen_geo_seed.py`.
+```text
+Read AGENTS.md and run the database and integration verification suites for guia-do-mercado using tools/test-db.sh and tools/test-integracao.sh without touching persistent dev data.
+```
 
-## Licença
+## Key capabilities & design highlights
 
-[MIT](LICENSE).
+| Layer | Responsibility | Implementation |
+|---|---|---|
+| **Database Contract** | Single source of truth between collector & bot | PostgreSQL (`percentile_cont`, `pg_trgm`, `SKIP LOCKED` job queue, least-privilege `gm_bot` role) |
+| **Price Collector** | Scrapes, matches, and ingests retail prices | Python (`httpx`, `rapidfuzz`, `psycopg`) with VTEX & OSuper adapters (~13 min / 3-chain region) |
+| **Telegram Bot** | Interactive shared lists & real-time cart totals | TypeScript + `grammY` reading aggregated `P10 / P50 / P90` stats + user-capped local factors (`0.75–1.25`) |
+| **Geography Engine** | Nationwide zero-hardcode municipality hierarchy | Official IBGE loader (`tools/gen_geo_seed.py`) mapping municipality → immediate → intermediate → UF → Brazil |
+
+## Architecture
+
+| Concern | How | Decision |
+|---|---|---|
+| Service decoupling | Postgres acts as the contract: Python writes prices, SQL aggregates, TS bot only reads | Eliminates cross-language RPC overhead and isolates scraping failures from bot latency |
+| Least-privilege runtime | Dedicated `gm_bot` PostgreSQL role with restricted permissions | Protects price ingestion tables and limits blast radius of bot runtime compromise |
+| Product matching | Multi-stage cascade: known EAN → catalog rules (`itens.toml`) → `rapidfuzz` → review queue | Avoids unnecessary LLM costs while handling retailers that omit EANs (e.g., OSuper) |
+| Queue concurrency | Postgres `FOR UPDATE SKIP LOCKED` job table (`coleta_tarefa`) with backoff retries | Zero external broker needed on a single Brazilian Oracle VPS |
+| Test isolation | Ephemeral Docker Postgres (`tools/test-integracao.sh` on port `54330`) | Prevents integration tests from mutating persistent local price data on port `54329` |
+
+### Repository
+
+```text
+guia-do-mercado/
+├── supabase/
+│   ├── migrations/       Versioned SQL schema (geo, catalog, prices, stats & roles)
+│   ├── seed/             IBGE geography & chain seeds generated by tools/
+│   └── tests/            SQL assertion tests executed by tools/test-db.sh
+├── collector/            Python price collector, VTEX/OSuper adapters, rapidfuzz matcher & pytest suite
+├── bot/                  TypeScript grammY Telegram bot, vitest suite & strict tsconfig
+├── deploy/               Weekly cron & systemd deployment configs for São Paulo Oracle VPS
+├── apps/landing/         Static GitHub Pages landing page & interactive chat preview
+├── tools/                Docker DB helpers (test-db.sh, test-integracao.sh, dev-db.sh) & IBGE seeders
+└── docs/                 Architecture, requirements, product plan & decision logs (PT-BR)
+```
+
+## Links
+
+[Architecture](ARCHITECTURE.md) · [Architecture Details (PT-BR)](docs/arquitetura.md) · [Decisions Log](docs/decisoes.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Português](README.pt-BR.md)
